@@ -176,7 +176,7 @@ object PclxlPage {
         val line = text.take(16)
         return ("\u001B%-12345X@PJL JOB NAME=\"M175-LCD\"\r\n" +
                 "@PJL RDYMSG DISPLAY = \"$line\"\r\n" +
-                "\u001B%-12345X@PJL EOJ NAME=\"M175-LCD\"\r\n" +
+                "\u001B%-12345X@PJL EOJ\n" +
                 "\u001B%-12345X")
             .toByteArray(Charsets.ISO_8859_1)
     }
@@ -235,9 +235,13 @@ object PclxlPage {
             w.write("\u001B%-12345X@PJL RDYMSG DISPLAY = \"\"\r\n"
                 .toByteArray(Charsets.ISO_8859_1))
         }
-        w.write("\u001B%-12345X@PJL EOJ NAME=\"$jobName\"\r\n"
+        // Windows-driver tail, byte-exact: bare "@PJL EOJ" (no NAME=) + UEL.
+        // A NAME= EOJ left the PJL job open on this firmware: the LCD stayed
+        // on "Printing document" after every job (and the panel never
+        // reported Ready, stalling duplex waits).
+        w.write("\u001B%-12345X@PJL EOJ\n"
             .toByteArray(Charsets.ISO_8859_1))
-        w.write("\u001B%-12345X\r\n".toByteArray(Charsets.ISO_8859_1))
+        w.write("\u001B%-12345X".toByteArray(Charsets.ISO_8859_1))
         out.write(w.toByteArray())
     }
 

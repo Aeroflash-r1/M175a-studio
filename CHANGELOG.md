@@ -10,6 +10,10 @@
   "Printing document" after a job
 - Manual duplex flip prompt is sent as a proper PJL job (bare RDYMSG was
   ignored by the firmware) with panel-fit text
+- Job footer now matches the Windows driver byte-exactly (bare `@PJL EOJ` +
+  UEL; the `NAME=` form left the PJL job open and the LCD stuck)
+- 200 dpi scan option removed (no usable scans at 200 on this engine);
+  saved 200 dpi migrates to 300
 
 ## v0.1 — first release (re-cut)
 

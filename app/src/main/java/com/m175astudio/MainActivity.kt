@@ -246,7 +246,11 @@ class MainActivity : ComponentActivity() {
             scanDpi = 600
             prefs.edit().putInt("scanDpi", 600).apply()
         }
-        if (scanDpi < 200) scanDpi = 200        // 150 dpi was removed (useless)
+        if (scanDpi < 300) {
+            // 200 dpi removed: this engine delivers no usable scan at 200.
+            scanDpi = 300
+            prefs.edit().putInt("scanDpi", 300).apply()
+        }
         scanGray = prefs.getBoolean("scanGray", false)
         scanLineart = prefs.getBoolean("scanLineart", false)
         wscnMode = prefs.getBoolean("wscn", true)
@@ -615,16 +619,15 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SectionTitle("Resolution")
                     ChipFlow {
-                        listOf(200, 300, 600).forEach { d ->
+                        listOf(300, 600).forEach { d ->
                             FilterChip(selected = scanDpi == d,
                                 onClick = { scanDpi = d; prefs.edit().putInt("scanDpi", d).apply() },
                                 label = { Text("$d dpi") })
                         }
                     }
-                    HelperText("Native sensor step is 300 dpi (200 is resampled from " +
-                            "it). 600 uses the glass at full optical resolution " +
-                            "(feeder scans at 300). 1200 was removed — 15+ min/page " +
-                            "with no visible gain on this engine.")
+                    HelperText("Native sensor step is 300 dpi. 600 uses the glass at full " +
+                            "optical resolution (feeder scans at 300). 200 was removed — " +
+                            "this engine delivers no usable scan at 200 dpi.")
                     HorizontalDivider()
                     SectionTitle("Color")
                     ChipFlow {
