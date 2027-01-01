@@ -108,6 +108,8 @@ class MainActivity : ComponentActivity() {
     private var previewPlanText by mutableStateOf("")
     private var previewObj: PreviewHelper.Preview? by mutableStateOf(null)
     private var pendingPreviewPdf: File? = null
+    /** Page plan behind the open preview (for live placement re-renders). */
+    private var previewPlanPages by mutableStateOf<List<Int>>(emptyList())
     private var pendingPreviewDuplex: Boolean = false
     private var pendingPreviewUriStr: String? = null
 
@@ -512,88 +514,7 @@ class MainActivity : ComponentActivity() {
                         }
                         Spacer(Modifier.width(4.dp))
                     }
-                    ChipFlow {
-                        FilterChip(selected = placeFit == 0,
-                            onClick = { placeFit = 0; savePlace() },
-                            label = { Text("Fit page") })
-                        FilterChip(selected = placeFit == 2,
-                            onClick = { placeFit = 2; savePlace() },
-                            label = { Text("Shrink fit") })
-                        FilterChip(selected = placeFit == 1,
-                            onClick = { placeFit = 1; savePlace() },
-                            label = { Text("Actual size") })
-                        FilterChip(selected = placeOrient == 1,
-                            onClick = { placeOrient = if (placeOrient == 1) 0 else 1; savePlace() },
-                            label = { Text("Landscape") })
-                    }
-                    HelperText("Margins")
-                    ChipFlow {
-                        listOf(0 to "None", 1 to "10mm", 2 to "20mm", 3 to "25mm")
-                            .forEach { (v, lbl) ->
-                                FilterChip(selected = placeMargin == v,
-                                    onClick = { placeMargin = v; savePlace() },
-                                    label = { Text(lbl) })
-                            }
-                    }
-                    // Position picker — rebuilt. Old flaws: cell size jumped
-                    // 26.dp<->30.dp on every tap (grid reflowed), 26.dp missed
-                    // the 48.dp touch target, and the side-by-side
-                    // "Position:" + grid + "(actual-size mode)" Row overflowed
-                    // narrow phones. Now: fixed 44.dp cells, no size jump,
-                    // check icon on the selected cell, stacked layout.
-                    HelperText("Position (actual-size mode)")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Start) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (row in 0..2) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    for (col in 0..2) {
-                                        val cell = row * 3 + col
-                                        val selected = placePos == cell
-                                        val label = when (cell) {
-                                            0 -> "Top left"; 1 -> "Top center"
-                                            2 -> "Top right"; 3 -> "Middle left"
-                                            4 -> "Center"; 5 -> "Middle right"
-                                            6 -> "Bottom left"; 7 -> "Bottom center"
-                                            else -> "Bottom right"
-                                        }
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(
-                                                    if (selected)
-                                                        MaterialTheme.colorScheme.primaryContainer
-                                                    else MaterialTheme.colorScheme.surfaceVariant,
-                                                    RoundedCornerShape(12.dp))
-                                                .border(
-                                                    width = if (selected) 2.dp else 1.dp,
-                                                    color = if (selected)
-                                                        MaterialTheme.colorScheme.primary
-                                                    else MaterialTheme.colorScheme.outlineVariant,
-                                                    shape = RoundedCornerShape(12.dp))
-                                                .clickable {
-                                                    placePos = cell; savePlace()
-                                                }
-                                                .semantics {
-                                                    contentDescription = label +
-                                                            if (selected) ", selected" else ""
-                                                }
-                                        ) {
-                                            if (selected) {
-                                                Icon(Icons.Filled.Check,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    modifier = Modifier.size(20.dp))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    PlacementControls()
                     Button(onClick = {
                         pendingDuplex = false
                         pdfPicker.launch(arrayOf("application/pdf"))
@@ -921,6 +842,98 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Fit / orientation / margin / position controls, shared by the Print
+     * tab and the (live) preview dialog so both edit the same state.
+     */
+    @Composable
+    private fun PlacementControls() {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChipFlow {
+                    FilterChip(selected = placeFit == 0,
+                        onClick = { placeFit = 0; savePlace() },
+                        label = { Text("Fit page") })
+                    FilterChip(selected = placeFit == 2,
+                        onClick = { placeFit = 2; savePlace() },
+                        label = { Text("Shrink fit") })
+                    FilterChip(selected = placeFit == 1,
+                        onClick = { placeFit = 1; savePlace() },
+                        label = { Text("Actual size") })
+                    FilterChip(selected = placeOrient == 1,
+                        onClick = { placeOrient = if (placeOrient == 1) 0 else 1; savePlace() },
+                        label = { Text("Landscape") })
+                }
+                HelperText("Margins")
+                ChipFlow {
+                    listOf(0 to "None", 1 to "10mm", 2 to "20mm", 3 to "25mm")
+                        .forEach { (v, lbl) ->
+                            FilterChip(selected = placeMargin == v,
+                                onClick = { placeMargin = v; savePlace() },
+                                label = { Text(lbl) })
+                        }
+                }
+                // Position picker — rebuilt. Old flaws: cell size jumped
+                // 26.dp<->30.dp on every tap (grid reflowed), 26.dp missed
+                // the 48.dp touch target, and the side-by-side
+                // "Position:" + grid + "(actual-size mode)" Row overflowed
+                // narrow phones. Now: fixed 44.dp cells, no size jump,
+                // check icon on the selected cell, stacked layout.
+                HelperText("Position (actual-size mode)")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (row in 0..2) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (col in 0..2) {
+                                    val cell = row * 3 + col
+                                    val selected = placePos == cell
+                                    val label = when (cell) {
+                                        0 -> "Top left"; 1 -> "Top center"
+                                        2 -> "Top right"; 3 -> "Middle left"
+                                        4 -> "Center"; 5 -> "Middle right"
+                                        6 -> "Bottom left"; 7 -> "Bottom center"
+                                        else -> "Bottom right"
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                if (selected)
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                else MaterialTheme.colorScheme.surfaceVariant,
+                                                RoundedCornerShape(12.dp))
+                                            .border(
+                                                width = if (selected) 2.dp else 1.dp,
+                                                color = if (selected)
+                                                    MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.outlineVariant,
+                                                shape = RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                placePos = cell; savePlace()
+                                            }
+                                            .semantics {
+                                                contentDescription = label +
+                                                        if (selected) ", selected" else ""
+                                            }
+                                    ) {
+                                        if (selected) {
+                                            Icon(Icons.Filled.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+        }
+    }
+
     @Composable
     private fun PreviewDialog() {
         AlertDialog(
@@ -940,6 +953,28 @@ class MainActivity : ComponentActivity() {
                         .verticalScroll(rememberScrollState())) {
                     Text(previewPlanText, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    PlacementControls()
+                    // Live preview: re-render the thumbnails through the
+                    // placement engine whenever an adjustment changes, so
+                    // the preview always shows exactly what will print.
+                    var lastPlaceKey by remember { mutableStateOf("") }
+                    val placeKey = "$placeFit|$placeOrient|$placeMargin|$placePos"
+                    LaunchedEffect(placeKey) {
+                        if (lastPlaceKey == placeKey) return@LaunchedEffect
+                        val firstCompose = lastPlaceKey.isEmpty()
+                        lastPlaceKey = placeKey
+                        if (firstCompose) return@LaunchedEffect
+                        val pdf = pendingPreviewPdf ?: return@LaunchedEffect
+                        val planNow = previewPlanPages
+                        if (planNow.isEmpty()) return@LaunchedEffect
+                        val fresh = withContext(Dispatchers.IO) {
+                            PreviewHelper.renderPreview(
+                                pdf, planNow, 6, placement(), paper, printDpi)
+                        }
+                        val old = previewObj
+                        previewObj = fresh
+                        PreviewHelper.recycle(old)
+                    }
                     val thumbs = previewObj?.thumbs.orEmpty()
                     if (thumbs.isEmpty()) {
                         Text("No pages to show.")
@@ -1351,8 +1386,9 @@ class MainActivity : ComponentActivity() {
                         Toast.LENGTH_LONG).show()
                     return@launch
                 }
+                previewPlanPages = plan
                 val thumbs = withContext(Dispatchers.IO) {
-                    PreviewHelper.renderPreview(pdfFile, plan, 6)
+                    PreviewHelper.renderPreview(pdfFile, plan, 6, placement(), paper, printDpi)
                 }
                 clearBusy()
                 PreviewHelper.recycle(previewObj)
