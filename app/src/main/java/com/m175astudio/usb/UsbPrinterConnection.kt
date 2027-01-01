@@ -20,7 +20,7 @@ import androidx.core.content.ContextCompat
  *   EP 0x01 bulk OUT -> raw PJL/PCLXL print stream (NO HTTP wrapping)
  *   EP 0x09 bulk OUT -> HTTP requests  (HP LEDM / BIDI channel)
  *   EP 0x89 bulk IN  -> HTTP responses (toner/status XML)
- *   EP 0x81 bulk IN  -> scanner channel (see ScanProbe)
+ *   EP 0x81 bulk IN  -> scanner channel (scan image data)
  */
 /** Thrown when a print transfer stops because the user cancelled the job. */
 class PrintCancelledException : java.io.IOException("print cancelled")

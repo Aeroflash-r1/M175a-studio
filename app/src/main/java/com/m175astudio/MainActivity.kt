@@ -38,10 +38,6 @@ import androidx.compose.material3.*
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import com.m175astudio.net.BridgeClient
-import com.m175astudio.net.DeviceIp
-import com.m175astudio.net.PhoneBridgeService
-import com.m175astudio.print.MonoRaster
 import com.m175astudio.print.PreviewHelper
 import androidx.core.content.ContextCompat
 import androidx.compose.runtime.*
@@ -104,15 +100,7 @@ class MainActivity : ComponentActivity() {
     // -------- print settings
     private var printDpi by mutableStateOf(600)
     private var grayscale by mutableStateOf(false)
-    /** Windows-speed 1-bit RLE mono (default ON for greyscale). */
-    private var fastMono by mutableStateOf(true)
-    private var ditherMono by mutableStateOf(false)
 
-    // -------- connection: 0 = USB OTG direct, 1 = Wi-Fi via PC bridge
-    private var connMode by mutableIntStateOf(0)
-    private var bridgeHost by mutableStateOf("192.168.137.1")
-    private var bridgePort by mutableStateOf(8080)
-    private var bridgeStatusText by mutableStateOf("Not tested yet")
 
     // -------- print preview (doc preview before printing)
     private var showPreview by mutableStateOf(false)
@@ -122,26 +110,6 @@ class MainActivity : ComponentActivity() {
     private var pendingPreviewPdf: File? = null
     private var pendingPreviewDuplex: Boolean = false
     private var pendingPreviewUriStr: String? = null
-
-    private fun bridge(): BridgeClient = BridgeClient(bridgeHost.trim(), bridgePort)
-    private fun useWifi(): Boolean = connMode == 1
-
-    // ------------------------------------------------- phone bridge hosting
-    // Hosting itself lives in PhoneBridgeService (foreground service with
-    // wake/Wi-Fi locks + FIFO engine queue) — the activity only starts/stops
-    // it and mirrors its state, so hosting survives screen-off and swiping
-    // the app away.
-    private var phoneBridgeRunning by mutableStateOf(false)
-    private var phoneBridgeInfo by mutableStateOf("Stopped")
-
-    private val bridgeNotifPerm = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()) { granted ->
-        syncNotifState()
-        if (granted) startPhoneBridgeService()
-        else Toast.makeText(this,
-            "Notifications needed for the hosting indicator — then tap Host again",
-            Toast.LENGTH_LONG).show()
-    }
 
     // -------- notification permission (job-done / toner / hosting alerts)
     private var notifGranted by mutableStateOf(false)
@@ -183,107 +151,6 @@ class MainActivity : ComponentActivity() {
             prefs.edit().putBoolean("notifAsked", true).apply()
             notifEnablePerm.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-    }
-
-    /** Start/stop hosting the Wi-Fi bridge on THIS phone (old-phone role). */
-    private fun togglePhoneBridge() {
-        if (PhoneBridgeService.isHosting || phoneBridgeRunning) {
-            val stop = Intent(this, PhoneBridgeService::class.java)
-                .setAction(PhoneBridgeService.ACTION_STOP)
-            startService(stop)
-            lifecycleScope.launch {
-                kotlinx.coroutines.delay(600)
-                syncBridgeUi()
-                // Reclaim our own USB claim now the service released it.
-                tryConnect()
-            }
-            phoneBridgeRunning = false
-            phoneBridgeInfo = "Stopping…"
-            return
-        }
-        if (Build.VERSION.SDK_INT >= 33 && !Notifier.canNotify(this)) {
-            bridgeNotifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
-            return
-        }
-        startPhoneBridgeService()
-    }
-
-    private fun startPhoneBridgeService() {
-        if (!usb.isOpen) {
-            Toast.makeText(this, "Plug the printer via OTG first",
-                Toast.LENGTH_SHORT).show()
-            tryConnect()
-            return
-        }
-        // Hand the single USB claim to the service: drop ours first so its
-        // claimInterface() cannot fail or steal mid-job.
-        PrintConnectionBridge.unregisterAppConnection(usb)
-        usb.close()
-        val intent = Intent(this, PhoneBridgeService::class.java)
-            .setAction(PhoneBridgeService.ACTION_START)
-            .putExtra(PhoneBridgeService.EXTRA_PORT, bridgePort)
-        ContextCompat.startForegroundService(this, intent)
-        val ip = DeviceIp.best() ?: "this-phone"
-        phoneBridgeRunning = true
-        phoneBridgeInfo = "Starting on http://$ip:$bridgePort…"
-        lifecycleScope.launch {
-            kotlinx.coroutines.delay(2000)
-            // Loopback self-check: proves the socket is really serving on
-            // this phone (catches bind/port failures the service missed).
-            val loopbackOk = withContext(Dispatchers.IO) {
-                runCatching {
-                    BridgeClient("127.0.0.1", bridgePort).testConnection()
-                }.getOrDefault(false)
-            }
-            syncBridgeUi()
-            if (PhoneBridgeService.isHosting && !loopbackOk) {
-                phoneBridgeInfo += " NOTE: not reachable via loopback — " +
-                        "check hotspot/Wi-Fi is on."
-            }
-            if (!PhoneBridgeService.isHosting) {
-                // Start failed (no USB permission, port busy…) — take USB back.
-                phoneBridgeRunning = false
-                tryConnect()
-            }
-        }
-    }
-
-    /**
-     * Mirrors service state into Setup UI (called on resume + after toggles).
-     * The address is recomputed LIVE every time: the start-time IP goes stale
-     * when the hotspot is toggled after hosting began (the classic "Test
-     * fails although hosting says serving" trap). The server binds 0.0.0.0,
-     * so the current address is always the right one to show.
-     */
-    private fun syncBridgeUi() {
-        phoneBridgeRunning = PhoneBridgeService.isHosting
-        phoneBridgeInfo = when {
-            PhoneBridgeService.isHosting -> {
-                val url = liveBridgeUrl()
-                val extra = listOfNotNull(
-                    PhoneBridgeService.currentJob,
-                    if (PhoneBridgeService.queueDepth > 0)
-                        "${PhoneBridgeService.queueDepth} waiting" else null,
-                    if (PhoneBridgeService.jobsServed > 0)
-                        "${PhoneBridgeService.jobsServed} served" else null,
-                ).joinToString(" • ")
-                "Serving on $url" + if (extra.isNotEmpty()) " — $extra" else "" +
-                        ". Runs in background: screen can sleep, app can be swiped away."
-            }
-            PhoneBridgeService.lastError != null ->
-                "Failed: ${PhoneBridgeService.lastError}"
-            else -> "Stopped"
-        }
-    }
-
-    /** Current serving address (live IP — hotspot toggles change it). */
-    private fun liveBridgeUrl(): String {
-        val saved = PhoneBridgeService.servingUrl
-        val port = saved?.substringAfterLast(":")?.toIntOrNull() ?: bridgePort
-        val ip = DeviceIp.best()
-            ?: saved?.substringAfter("://")?.substringBefore(":")
-            ?: "this-phone"
-        return "http://$ip:$port"
     }
 
     // -------- scan settings (persisted)
@@ -389,11 +256,6 @@ class MainActivity : ComponentActivity() {
         // print settings persist too (last-used quality — Windows-driver parity)
         printDpi = prefs.getInt("printDpi", 300)
         grayscale = prefs.getBoolean("printGray", false)
-        fastMono = prefs.getBoolean("fastMono", true)
-        ditherMono = prefs.getBoolean("ditherMono", false)
-        connMode = prefs.getInt("connMode", 0)
-        bridgeHost = prefs.getString("bridgeHost", "192.168.137.1") ?: "192.168.137.1"
-        bridgePort = prefs.getInt("bridgePort", 8080)
         paperIdx = Paper.fromSaved(prefs.getString("paperName", null)).ordinal
         setContent { M175App() }
         tryConnect()
@@ -408,18 +270,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         syncNotifState()
-        syncBridgeUi()
         tryConnect()
     }
 
     override fun onDestroy() {
-        // Hosting (if active) belongs to PhoneBridgeService and outlives the
-        // activity — never stop it here. Only release OUR claim when we own
-        // it (while hosting, the service owns the claim).
-        if (!PhoneBridgeService.isHosting) {
-            PrintConnectionBridge.unregisterAppConnection(usb)
-            usb.close()
-        }
+        PrintConnectionBridge.unregisterAppConnection(usb)
+        usb.close()
         super.onDestroy()
     }
 
@@ -509,23 +365,19 @@ class MainActivity : ComponentActivity() {
         ) {
             Text("Print", style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold)
-            // Connection banner: one glance shows USB vs Wi-Fi path.
+            // Connection banner: USB OTG state at a glance.
             Card(Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (useWifi())
-                        MaterialTheme.colorScheme.secondaryContainer
-                    else MaterialTheme.colorScheme.surfaceVariant)) {
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                 Row(Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(10.dp).background(
-                        if (useWifi()) Color(0xFF1565C0)
-                        else if (connected) Color(0xFF2E7D32)
+                        if (connected) Color(0xFF2E7D32)
                         else MaterialTheme.colorScheme.error,
                         RoundedCornerShape(5.dp)))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        if (useWifi()) "Wi-Fi via PC bridge ($bridgeHost:$bridgePort)"
-                        else if (connected) "USB OTG — M175a connected"
+                        if (connected) "USB OTG — M175a connected"
                         else "USB OTG — printer not connected",
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f, fill = false),
@@ -563,30 +415,6 @@ class MainActivity : ComponentActivity() {
                                 prefs.edit().putBoolean("printGray", true).apply()
                             },
                             label = { Text("Greyscale") })
-                    }
-                    if (grayscale) {
-                        ChipFlow {
-                            FilterChip(selected = fastMono,
-                                onClick = {
-                                    fastMono = !fastMono
-                                    prefs.edit().putBoolean("fastMono", fastMono).apply()
-                                },
-                                label = { Text("Fast B&W 1-bit (Windows-speed)") })
-                        }
-                        HelperText("Fast B&W sends 1-bit RLE pages (5-10x smaller, " +
-                                "no printer JPEG decode) — multi-page documents " +
-                                "print at engine speed like the Windows driver. " +
-                                "Turn off only for gray photos.")
-                        if (fastMono) {
-                            ChipFlow {
-                                FilterChip(selected = ditherMono,
-                                    onClick = {
-                                        ditherMono = !ditherMono
-                                        prefs.edit().putBoolean("ditherMono", ditherMono).apply()
-                                    },
-                                    label = { Text("Photo dither") })
-                            }
-                        }
                     }
                     HorizontalDivider()
                     SectionTitle("Document")
@@ -875,9 +703,7 @@ class MainActivity : ComponentActivity() {
                     HelperText("Native sensor step is 300 dpi (200 is resampled from " +
                             "it). 600 uses the glass at full optical resolution " +
                             "(feeder scans at 300). 1200 was removed — 15+ min/page " +
-                            "with no visible gain on this engine." +
-                            if (useWifi()) " Wi-Fi scans go through the PC bridge (WIA)."
-                            else "")
+                            "with no visible gain on this engine.")
                     HorizontalDivider()
                     SectionTitle("Color")
                     ChipFlow {
@@ -1056,29 +882,6 @@ class MainActivity : ComponentActivity() {
             Text("Setup", style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold)
             Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SectionTitle("Connection")
-                    ChipFlow {
-                        FilterChip(selected = connMode == 0,
-                            onClick = {
-                                connMode = 0
-                                prefs.edit().putInt("connMode", 0).apply()
-                                tryConnect()
-                            }, label = { Text("USB OTG") })
-                        FilterChip(selected = connMode == 1,
-                            onClick = {
-                                connMode = 1
-                                prefs.edit().putInt("connMode", 1).apply()
-                            }, label = { Text("Wi-Fi bridge") })
-                    }
-                    Text("USB OTG: this phone is cabled to the printer. Wi-Fi bridge: " +
-                            "the printer lives on a PC bridge or an old phone hosting " +
-                            "the bridge — this phone then prints & scans wirelessly.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SectionTitle("Notifications")
@@ -1104,103 +907,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            if (connMode == 1) {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SectionTitle("Bridge address (PC or old phone)")
-                        OutlinedTextField(
-                            value = bridgeHost,
-                            onValueChange = {
-                                bridgeHost = it.take(64)
-                                prefs.edit().putString("bridgeHost", bridgeHost).apply()
-                            },
-                            label = { Text("Bridge address") },
-                            placeholder = { Text("192.168.137.1") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(
-                            value = bridgePort.toString(),
-                            onValueChange = {
-                                bridgePort = it.toIntOrNull()?.coerceIn(1, 65535) ?: 8080
-                                prefs.edit().putInt("bridgePort", bridgePort).apply()
-                            },
-                            label = { Text("Port") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.fillMaxWidth())
-                        Button(onClick = {
-                            setBusy("Testing bridge...")
-                            lifecycleScope.launch {
-                                val ok = withContext(Dispatchers.IO) {
-                                    bridge().testConnection()
-                                }
-                                val st = withContext(Dispatchers.IO) {
-                                    bridge().getStatus()
-                                }
-                                clearBusy()
-                                bridgeStatusText = if (ok) {
-                                    "Connected — bridge says: " +
-                                            "${st?.state ?: "?"} ${st?.detail ?: ""}"
-                                } else {
-                                    "No bridge at $bridgeHost:$bridgePort — " +
-                                            "is run.py serving on the PC, or an old phone hosting?"
-                                }
-                            }
-                        }, modifier = Modifier.fillMaxWidth()) { Text("Test connection") }
-                        Text(bridgeStatusText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        HorizontalDivider()
-                        SectionTitle("Make the printer Wi-Fi in 3 steps")
-                        HelperText("PC way: on the PC run cd windows-bridge, install.bat, " +
-                                "python run.py (:8080).\n" +
-                                "No-PC way: on an old phone open this same Setup screen → " +
-                                "Host bridge on this phone.\n" +
-                                "Then: join the same Wi-Fi/hotspot, enter the bridge address " +
-                                "above, Test, then Print/Scan — PDFs, images, greyscale, " +
-                                "preview and copies all work over Wi-Fi.")
-                    }
-                }
-            }
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SectionTitle("Phone bridge — no PC needed")
-                    HelperText("HOW IT WORKS: this old phone stays cabled to the " +
-                            "printer and runs a tiny print/scan server (IPP + eSCL, " +
-                            "same protocols as the PC bridge). Other phones on the " +
-                            "same network send it jobs over Wi-Fi. Runs as a " +
-                            "background service — screen can sleep, app can be " +
-                            "swiped away. Remote jobs queue one-by-one so every " +
-                            "phone gets its turn. Uses this phone's Quality settings.")
-                    Text(phoneBridgeInfo,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(onClick = { togglePhoneBridge() },
-                        modifier = Modifier.fillMaxWidth()) {
-                        Text(if (phoneBridgeRunning) "Stop hosting" else "Host bridge on this phone")
-                    }
-                    HorizontalDivider()
-                    SectionTitle("Setup — host phone (this one)")
-                    HelperText("1. Connect printer via OTG cable (+ adapter if needed)\n" +
-                            "2. Open the app once, accept the USB permission popup\n" +
-                            "3. Turn on Wi-Fi hotspot (or join the home Wi-Fi)\n" +
-                            "4. Tap HOST above — note the http:// address shown\n" +
-                            "5. Keep it charging. Done — leave it alone.")
-                    HorizontalDivider()
-                    SectionTitle("Setup — second phone (wireless)")
-                    HelperText("1. Install this same app (M175a Print v0.1)\n" +
-                            "2. Join the host's hotspot / same Wi-Fi\n" +
-                            "3. Setup → Wi-Fi bridge → type the host address → Test\n" +
-                            "4. Print & scan wirelessly — PDF, images, greyscale, " +
-                            "preview and copies all work. If Test fails, check " +
-                            "both phones share one network and re-tap Host.")
-                }
-            }
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Speed tips", style = MaterialTheme.typography.titleSmall)
-                    Text("• Greyscale + Fast B&W 1-bit = engine-speed multi-page text\n" +
+                    Text("• Greyscale = smaller pages, faster multi-page text\n" +
                             "• Draft 300 for documents, Best 600 for photos\n" +
                             "• Copies print on the engine (one send, not N sends)\n" +
                             "• Preview every job before it leaves the phone",
@@ -1267,8 +977,8 @@ class MainActivity : ComponentActivity() {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Text("Quality: ${printDpi}dpi ${if (grayscale) "greyscale" + if (fastMono) " + fast 1-bit" else "" else "color"} · " +
-                            if (useWifi()) "via Wi-Fi bridge" else "via USB OTG",
+                    Text("Quality: ${printDpi}dpi ${if (grayscale) "greyscale" + "" else "color"} · " +
+                            "via USB OTG",
                         style = MaterialTheme.typography.bodySmall)
                 }
             },
@@ -1348,26 +1058,6 @@ class MainActivity : ComponentActivity() {
     // ---------------------------------------------------------- connection
 
     private fun tryConnect() {
-        if (PhoneBridgeService.isHosting) {
-            // The service owns the single USB claim while hosting — a second
-            // claim here would steal it mid-job. Local jobs wait for Stop.
-            status = "Hosting bridge — USB owned by the service"
-            connected = false
-            return
-        }
-        if (useWifi()) {
-            // Wi-Fi mode needs no USB claim — probe the bridge instead.
-            status = "Wi-Fi bridge: ${bridgeHost.trim()}:$bridgePort"
-            connected = false
-            Thread {
-                val st = try { bridge().getStatus() } catch (_: Exception) { null }
-                status = if (st != null) "Wi-Fi bridge: ${st.state} ${st.detail}".trim()
-                else "Wi-Fi bridge unreachable ($bridgeHost:$bridgePort)"
-                connected = st != null
-                if (st != null) refreshBridgeStatus(st)
-            }.start()
-            return
-        }
         Thread {
             val dev = usb.findPrinter()
             if (dev == null) {
@@ -1395,25 +1085,7 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    /** Bridge /api/status JSON -> toner bars + counters (best-effort parse). */
-    private fun refreshBridgeStatus(st: BridgeClient.BridgeStatus) {
-        // Bridge STATUS carries toner/state but not LEDM XML detail; surface
-        // what exists and keep last USB consumables otherwise.
-        usage = usage // unchanged (bridge exposes jobs_sent in status text)
-        status = "Wi-Fi bridge: ${st.state} ${st.detail}".trim()
-    }
-
     private fun refreshStatus() {
-        if (useWifi()) {
-            Thread {
-                val st = try { bridge().getStatus() } catch (_: Exception) { null }
-                if (st != null) {
-                    status = "Wi-Fi bridge: ${st.state} ${st.detail}".trim()
-                    connected = true
-                }
-            }.start()
-            return
-        }
         if (!usb.isOpen) return
         Thread {
             try {
@@ -1491,7 +1163,7 @@ class MainActivity : ComponentActivity() {
                     Intent.EXTRA_STREAM, Uri::class.java)
                 if (!uris.isNullOrEmpty()) {
                     intent.removeExtra(Intent.EXTRA_STREAM)
-                    if (useWifi() || usb.isOpen) printImages(uris)
+                    if (usb.isOpen) printImages(uris)
                     else { pendingPrintUri = uris.first(); tryConnect() }
                 }
             }
@@ -1503,7 +1175,7 @@ class MainActivity : ComponentActivity() {
 
     /** Print now if the link is up, else connect first and print after. */
     private fun queueOrPrint(uri: Uri) {
-        if (useWifi() || usb.isOpen) printIntentUri(uri)
+        if (usb.isOpen) printIntentUri(uri)
         else {
             pendingPrintUri = uri
             tryConnect()
@@ -1527,37 +1199,6 @@ class MainActivity : ComponentActivity() {
     /** Print one or more images (gallery/share) — each becomes one page. */
     private fun printImages(uris: List<Uri>) {
         if (!checkReady()) return
-        if (useWifi()) {
-            // Wi-Fi: upload each image as its own IPP job (bridge GDI path).
-            setBusy("Sending images to bridge...")
-            lifecycleScope.launch {
-                try {
-                    JobControl.begin()
-                    var okAll = true
-                    withContext(Dispatchers.IO) {
-                        for (u in uris.take(20)) {
-                            val bytes = contentResolver.openInputStream(u)
-                                ?.use { it.readBytes() } ?: continue
-                            if (!bridge().printImage(bytes, "Android Wi-Fi image")) {
-                                okAll = false
-                            }
-                        }
-                    }
-                    JobControl.end()
-                    if (okAll) Notifier.jobDone(this@MainActivity,
-                        "Images sent (Wi-Fi)", "${uris.size} via bridge")
-                    else Toast.makeText(this@MainActivity,
-                        "Bridge rejected an image", Toast.LENGTH_LONG).show()
-                } catch (e: Exception) {
-                    Toast.makeText(this@MainActivity,
-                        "Wi-Fi images failed: ${e.message}", Toast.LENGTH_LONG).show()
-                } finally {
-                    try { JobControl.end() } catch (_: Exception) {}
-                    clearBusy()
-                }
-            }
-            return
-        }
         setBusy("Rendering images...")
         val pl = placement()
         val (dw, dh) = paper.pagePx(printDpi,
@@ -1595,6 +1236,7 @@ class MainActivity : ComponentActivity() {
                 ok = res is PrintTransmitter.Result.Ok
                 when (res) {
                     is PrintTransmitter.Result.Ok -> {
+                        waitForEngineIdleUsb(uris.size, "finishing")
                         addHistory("Images", "${uris.size} image(s)",
                             "images", uris.joinToString("\n"), grayscale, printDpi)
                         Notifier.jobDone(this@MainActivity,
@@ -1649,8 +1291,7 @@ class MainActivity : ComponentActivity() {
                 "Layout options apply to single-sided printing",
                 Toast.LENGTH_SHORT).show()
         }
-        // Wi-Fi share-intent fast path (no preview): print direct via IPP.
-        // In-app picker always goes through the preview dialog below.
+        // All prints go through the preview dialog below.
         setBusy("Preparing preview...")
         pendingPreviewDuplex = duplex
         pendingPreviewCopies = if (duplex) 1 else copies
@@ -1735,11 +1376,6 @@ class MainActivity : ComponentActivity() {
     /** Runs AFTER the preview dialog's "Print now" — the real job. */
     private fun executePdfPrint(pdfFile: File, duplex: Boolean) {
         if (!checkReady()) return
-        // Wi-Fi bridge path: upload the document via IPP (PC renders via GDI).
-        if (useWifi()) {
-            executeWifiPdfPrint(pdfFile, duplex)
-            return
-        }
         setBusy(if (duplex) "Duplex job..." else "Rendering...")
         lifecycleScope.launch {
             try {
@@ -1797,15 +1433,10 @@ class MainActivity : ComponentActivity() {
                     val up = if (nUpMode == 2) 2 else if (nUpMode == 4) 4 else 1
                     val sheetCount = (plan2.size + up - 1) / up
                     val total = sheetCount
-                    // Fast-mono eligibility: greyscale + fast toggle + no
-                    // placement transforms that need color compositing.
-                    // N-up/booklet sheets stay on the JPEG path (composed).
-                    val useFastMono = grayscale && fastMono && up == 1 &&
-                            placeFit == 0 && placeMargin == 0 && placeOrient == 0
-                    PageRenderer.multipageHint = plan2.size > 3 && grayscale && !useFastMono
+                    PageRenderer.multipageHint = plan2.size > 3 && grayscale
                     beginUsbJob()
                     scanLog("printPdf: single-sided dpi=$printDpi gray=$grayscale " +
-                            "fastMono=$useFastMono pages=${plan2.size} copies=$reps " +
+                            "pages=${plan2.size} copies=$reps " +
                             "(printer) rev=$reverseOrder blank=$skipBlank up=$up")
                     var idx = 0
                     val res = withContext(Dispatchers.IO) {
@@ -1814,28 +1445,6 @@ class MainActivity : ComponentActivity() {
                             val session = PageSession(pdfFile, printDpi, grayscale,
                                 placement(), paper)
                             try {
-                                if (useFastMono) {
-                                    // WINDOWS-SPEED PATH: 1-bit RLE pages.
-                                    PrintTransmitter.sendPagesMono1Bit(
-                                        usb, printDpi, "OTG-PDF",
-                                        landscape = session.isLandscape,
-                                        paper = paper,
-                                        copies = reps,
-                                        source = { _ ->
-                                            if (idx >= total) null
-                                            else {
-                                                val seq = idx++
-                                                val pageNo = plan2[seq]
-                                                val mp = session.renderMono(
-                                                    pageNo - 1, ditherMono)
-                                                PrintTransmitter.MonoRenderedPage(
-                                                    mp.rle, mp.width, mp.height,
-                                                    seq + 1, total)
-                                            }
-                                        },
-                                        onStatus = { busyLabel = it; scanLog("printPdf: $it") },
-                                    )
-                                } else {
                                     PrintTransmitter.sendPages(
                                         usb, printDpi, grayscale, "OTG-PDF",
                                         landscape = session.isLandscape,
@@ -1854,7 +1463,6 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onStatus = { busyLabel = it; scanLog("printPdf: $it") },
                                     )
-                                }
                             } finally {
                                 session.close()
                                 PageRenderer.multipageHint = false
@@ -1912,6 +1520,10 @@ class MainActivity : ComponentActivity() {
                     scanLog("printPdf: result=$res")
                     when (res) {
                         is PrintTransmitter.Result.Ok -> {
+                            // Transfer done is not printed done: keep the job
+                            // screen up until the panel reports Ready, so a
+                            // finished job never leaves "Printing" behind.
+                            waitForEngineIdleUsb(total, "job")
                             addHistory("PDF", describeRange(plan2.size, reps,
                                 rangeExpr), "pdf",
                                 pendingPreviewUriStr ?: pdfFile.toURI().toString(),
@@ -1969,10 +1581,13 @@ class MainActivity : ComponentActivity() {
                     }
                     JobControl.end()
                     when (bres) {
-                        is PrintTransmitter.Result.Ok -> Notifier.jobDone(
+                        is PrintTransmitter.Result.Ok -> {
+                            waitForEngineIdleUsb(pages.size, "finishing")
+                            Notifier.jobDone(
                             this@MainActivity, "Booklet printed",
                             "${pages.size} pages as " +
                                     "${PageLayout.bookletSheets(pages.size).size} sheets")
+                        }
                         is PrintTransmitter.Result.Cancelled -> Toast.makeText(
                             this@MainActivity, "Job cancelled",
                             Toast.LENGTH_SHORT).show()
@@ -2026,8 +1641,11 @@ class MainActivity : ComponentActivity() {
                     }
                     JobControl.end()
                     when (dres) {
-                        is PrintTransmitter.Result.Ok -> Notifier.jobDone(this@MainActivity,
-                            "Duplex printed", "${pages.size} pages, both sides")
+                        is PrintTransmitter.Result.Ok -> {
+                            waitForEngineIdleUsb(pages.size, "finishing")
+                            Notifier.jobDone(this@MainActivity,
+                                "Duplex printed", "${pages.size} pages, both sides")
+                        }
                         is PrintTransmitter.Result.Cancelled ->
                             Toast.makeText(this@MainActivity,
                                 "Duplex job cancelled", Toast.LENGTH_SHORT).show()
@@ -2048,170 +1666,6 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Wi-Fi print: the phone uploads the document over IPP and the PC
-     * bridge renders it through the Windows GDI driver (driver-quality
-     * output, zero OTG cable). Duplex = two IPP jobs with the flip prompt
-     * between them, using client-side page subsets.
-     */
-    private fun executeWifiPdfPrint(pdfFile: File, duplex: Boolean) {
-        setBusy(if (duplex) "Wi-Fi duplex..." else "Sending to bridge...")
-        lifecycleScope.launch {
-            try {
-                JobControl.begin()
-                val reps = pendingPreviewCopies.coerceIn(1, 99)
-                if (!duplex && !bookletMode) {
-                    // Single-sided: one IPP upload; the bridge repeats copies
-                    // server-side per its spooler (send once, repeat via loop
-                    // of IPP jobs only when the bridge reports failure — the
-                    // common case is a single upload).
-                    var okAll = true
-                    repeat(reps) {
-                        val ok = withContext(Dispatchers.IO) {
-                            bridge().printPdf(pdfFile.readBytes(),
-                                "Android Wi-Fi PDF")
-                        }
-                        if (!ok) okAll = false
-                    }
-                    JobControl.end()
-                    if (okAll) {
-                        addHistory("PDF (Wi-Fi)", "${pendingPreviewRange.ifBlank { "all pages" }}" +
-                                (if (reps > 1) " x$reps" else ""),
-                            "pdf", pendingPreviewUriStr ?: pdfFile.toURI().toString(),
-                            grayscale, printDpi)
-                        Notifier.jobDone(this@MainActivity, "Wi-Fi print sent",
-                            "via bridge $bridgeHost:$bridgePort")
-                    } else {
-                        Toast.makeText(this@MainActivity,
-                            "Bridge rejected the job — is the PC spooler online?",
-                            Toast.LENGTH_LONG).show()
-                    }
-                } else {
-                    // Duplex/booklet over Wi-Fi: split into two subset PDFs
-                    // client-side (PdfDocument from rendered bitmaps), then
-                    // two IPP jobs with the flip dialog between them.
-                    val totalPages = withContext(Dispatchers.IO) {
-                        ParcelFileDescriptor.open(pdfFile,
-                            ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                            PdfRenderer(fd).use { r -> r.pageCount }
-                        }
-                    }
-                    if (totalPages < 2) {
-                        Toast.makeText(this@MainActivity,
-                            "Duplex needs 2+ pages", Toast.LENGTH_SHORT).show()
-                        return@launch
-                    }
-                    val evens = (2..totalPages step 2).toList().reversed()
-                    val odds = (1..totalPages step 2).toList()
-                    setBusy("Wi-Fi side 1 (evens)...")
-                    val pass1 = withContext(Dispatchers.IO) {
-                        subsetPdfBytes(pdfFile, evens)
-                    }
-                    val ok1 = withContext(Dispatchers.IO) {
-                        bridge().printDuplexPass(pass1, "pass 1/2 (backs)")
-                    }
-                    if (!ok1) {
-                        Toast.makeText(this@MainActivity,
-                            "Bridge rejected pass 1", Toast.LENGTH_LONG).show()
-                        return@launch
-                    }
-                    // Upload-accepted is not printed-done either (PC spooler
-                    // still rendering/marking): wait for the bridge to report
-                    // idle before asking for the flip — same Windows parity
-                    // as the USB path, otherwise the user flips too early.
-                    if (!waitForBridgeIdle(evens.size)) return@launch
-                    withContext(Dispatchers.Main) {
-                        clearBusy()
-                        flipGate = CompletableDeferred()
-                        showFlipDialog = true
-                    }
-                    flipGate!!.await()
-                    withContext(Dispatchers.Main) {
-                        if (!JobControl.isCancelled) setBusy("Wi-Fi side 2...")
-                    }
-                    val pass2 = withContext(Dispatchers.IO) {
-                        subsetPdfBytes(pdfFile, odds)
-                    }
-                    val ok2 = withContext(Dispatchers.IO) {
-                        bridge().printDuplexPass(pass2, "pass 2/2 (fronts)")
-                    }
-                    JobControl.end()
-                    if (ok2) Notifier.jobDone(this@MainActivity,
-                        "Wi-Fi duplex sent", "flip completed via bridge")
-                    else Toast.makeText(this@MainActivity,
-                        "Bridge rejected pass 2", Toast.LENGTH_LONG).show()
-                }
-            } catch (e: Exception) {
-                Toast.makeText(this@MainActivity,
-                    "Wi-Fi print failed: ${e.message}", Toast.LENGTH_LONG).show()
-            } finally {
-                try { JobControl.end() } catch (_: Exception) {}
-                clearBusy()
-            }
-        }
-    }
-
-    /**
-     * Bridge-side parity wait for Wi-Fi duplex: poll /api/status until the
-     * bridge reports idle (its spooler finished side 1). Bounded per-page;
-     * proceeds anyway on timeout. False only on user cancel.
-     */
-    private suspend fun waitForBridgeIdle(passPages: Int): Boolean {
-        val deadline = System.currentTimeMillis() +
-                maxOf(120_000L, passPages * 45_000L)
-        val t0 = System.currentTimeMillis()
-        while (System.currentTimeMillis() < deadline) {
-            if (JobControl.isCancelled) return false
-            val st = withContext(Dispatchers.IO) {
-                runCatching { bridge().getStatus() }.getOrNull()
-            }
-            if (st != null && st.state.equals("idle", ignoreCase = true)) {
-                scanLog("waitForBridgeIdle: side 1 done (${st.detail})")
-                return true
-            }
-            val elapsed = (System.currentTimeMillis() - t0) / 1000
-            setBusy("Finishing Wi-Fi side 1… (${elapsed}s)")
-            scanLog("waitForBridgeIdle: bridge=${st?.state ?: "<unreachable>"}")
-            kotlinx.coroutines.delay(3000)
-        }
-        scanLog("waitForBridgeIdle: timeout — proceeding anyway")
-        return true
-    }
-
-    /** Render [pages1Based] into a new PDF (for Wi-Fi duplex subsets). */
-    private fun subsetPdfBytes(src: File, pages1Based: List<Int>): ByteArray {
-        val out = android.graphics.pdf.PdfDocument()
-        ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-            PdfRenderer(fd).use { renderer ->
-                val scale = printDpi / 72f
-                for (p in pages1Based) {
-                    if (p - 1 < 0 || p - 1 >= renderer.pageCount) continue
-                    renderer.openPage(p - 1).use { page ->
-                        val w = (page.width * scale).toInt().coerceAtLeast(8)
-                        val h = (page.height * scale).toInt().coerceAtLeast(8)
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        Canvas(bmp).drawColor(GColor.WHITE)
-                        page.render(bmp, null, null,
-                            PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-                        val info = android.graphics.pdf.PdfDocument.PageInfo.Builder(
-                            (w * 72 / printDpi), (h * 72 / printDpi), 1).create()
-                        val pg = out.startPage(info)
-                        pg.canvas.drawBitmap(bmp,
-                            android.graphics.Rect(0, 0, w, h),
-                            android.graphics.Rect(0, 0,
-                                (w * 72 / printDpi), (h * 72 / printDpi)), null)
-                        out.finishPage(pg)
-                        bmp.recycle()
-                    }
-                }
-            }
-        }
-        val baos = java.io.ByteArrayOutputStream()
-        out.writeTo(baos)
-        out.close()
-        return baos.toByteArray()
-    }
-
-    /**
      * Start of a USB job: fresh JobControl session AND a cleared cancel
      * latch. A stale cancelRequested=true (e.g. after cancelling at the
      * flip prompt) would otherwise abort the NEXT job on its first chunk.
@@ -2223,7 +1677,6 @@ class MainActivity : ComponentActivity() {
 
     /** PJL EOJ + RESET + UEL - unwedges a dead job / stuck LCD. */
     private fun rescuePrinter() {
-        if (useWifi()) return // no USB channel in Wi-Fi mode
         try { usb.resetJobState() } catch (_: Exception) {}
     }
 
@@ -2296,13 +1749,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        /** Fast-mono page: PDF -> 1-bit RLE (identity placement only). */
-        fun renderMono(pageNo: Int, dither: Boolean): MonoRaster.MonoPage {
-            renderer.openPage(pageNo).use { page ->
-                return PageRenderer.renderPageToMono1Bit(page, dpi / 72f, dither)
-            }
-        }
-
         override fun close() {
             runCatching { renderer.close() }
             runCatching { fd.close() }
@@ -2371,29 +1817,11 @@ class MainActivity : ComponentActivity() {
      */
     private fun cancelJob() {
         if (!checkReady()) return
-        scanLog("cancelJob: requested (print=${JobControl.active} scan=${ScanControl.active}) wifi=${useWifi()}")
+        scanLog("cancelJob: requested (print=${JobControl.active} scan=${ScanControl.active})")
         // a scan in flight can be cancelled too - it stops between USB reads
         // and then cancels its job on the printer
         if (ScanControl.active) ScanControl.requestCancel()
         JobControl.requestCancel()
-        if (useWifi()) {
-            // Wi-Fi jobs are short HTTP uploads — flag-cancel is enough; the
-            // bridge/PC spooler owns the engine job from here.
-            lifecycleScope.launch {
-                setBusy("Cancelling job...")
-                withContext(Dispatchers.IO) {
-                    var waited = 0
-                    while (JobControl.active && waited < 5_000) {
-                        kotlinx.coroutines.delay(200)
-                        waited += 200
-                    }
-                }
-                clearBusy()
-                Toast.makeText(this@MainActivity, "Job cancelled",
-                    Toast.LENGTH_SHORT).show()
-            }
-            return
-        }
         usb.cancelRequested = true
         lifecycleScope.launch {
             setBusy("Cancelling job...")
@@ -2540,18 +1968,6 @@ class MainActivity : ComponentActivity() {
 
     /** ONE integrity-gated scan of one page (glass or feeder). */
     private suspend fun scanOnce(fromAdf: Boolean): ByteArray {
-        // Wi-Fi bridge path: eSCL through the PC (WIA engine there).
-        if (useWifi()) {
-            scanLog("scanOnce: Wi-Fi bridge dpi=$scanDpi gray=$scanGray lineart=$scanLineart")
-            val jpeg = withContext(Dispatchers.IO) {
-                bridge().scan(scanDpi,
-                    BridgeClient.colorModeFor(scanGray, scanLineart))
-            }
-            return withContext(Dispatchers.IO) {
-                val leveled = ScanAutoLevels.fix(jpeg)
-                if (scanLineart) ScanAutoLevels.toLineart(leveled) else leveled
-            }
-        }
         val requestedDpi = scanDpi.coerceAtMost(600) // 1200 removed
         var attempt = 0
         while (true) {
@@ -2621,8 +2037,6 @@ class MainActivity : ComponentActivity() {
 
     /** Feeder-paper check on whichever transport is active. */
     private fun feederHasPaper(): Boolean {
-        // Bridge exposes platen only (AdfState Empty) — single scan per job.
-        if (useWifi()) return false
         return try {
             if (wscnMode) WscnScanClient(usb).adfHasPaper { scanLog(it) } else true
         } catch (_: Exception) {
@@ -2733,20 +2147,6 @@ class MainActivity : ComponentActivity() {
     private fun String.toUriOrNull(): Uri? = try { Uri.parse(this) } catch (_: Exception) { null }
 
     private fun checkReady(): Boolean {
-        if (PhoneBridgeService.isHosting) {
-            Toast.makeText(this,
-                "This phone is hosting the bridge — Stop hosting to print/scan locally",
-                Toast.LENGTH_LONG).show()
-            return false
-        }
-        if (useWifi()) {
-            if (bridgeHost.trim().isEmpty()) {
-                Toast.makeText(this, "Set the bridge address in Setup",
-                    Toast.LENGTH_SHORT).show()
-                return false
-            }
-            return true
-        }
         if (!usb.isOpen) {
             Toast.makeText(this, "Printer not connected",
                 Toast.LENGTH_SHORT).show()

@@ -34,7 +34,7 @@ object ManualDuplexPlanner {
     }
 
     /** Panel text while waiting for the flip (2 x 16 chars on the M175a). */
-    const val LCD_FLIP = "FLIP STACK AND RELOAD"
+    const val LCD_FLIP = "FLIP STACK"
 
     /**
      * True when a ProductStatusDyn LCD string means the engine is done and

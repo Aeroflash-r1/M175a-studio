@@ -11,17 +11,11 @@ import org.junit.Test
  */
 class PclxlGeometryTest {
 
-    private fun bytesOf(
-        dpi: Int, mono: Boolean,
-    ): ByteArray {
+    private fun bytesOf(dpi: Int): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         val geom = PclxlPage.Geometry.of(dpi)
         val payload = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
-        if (mono) {
-            PclxlPage.writePageMono1Bit(out, payload, 8, 1, geom)
-        } else {
-            PclxlPage.writePage(out, payload, 8, 1, geom, grayscale = false)
-        }
+        PclxlPage.writePage(out, payload, 8, 1, geom, grayscale = false)
         return out.toByteArray()
     }
 
@@ -50,24 +44,14 @@ class PclxlGeometryTest {
 
     @Test
     fun originScalesWithDpi_jpeg() {
-        assertTrue(contains(bytesOf(600, false), originBytes(100, 100)))
-        assertTrue(contains(bytesOf(300, false), originBytes(50, 50)))
+        assertTrue(contains(bytesOf(600), originBytes(100, 100)))
+        assertTrue(contains(bytesOf(300), originBytes(50, 50)))
     }
 
     @Test
     fun cursorScalesWithDpi_jpeg() {
-        assertTrue(contains(bytesOf(600, false), cursorBytes(0, 40)))
-        assertTrue(contains(bytesOf(300, false), cursorBytes(0, 20)))
-    }
-
-    @Test
-    fun originAndCursorScale_mono() {
-        val b300 = bytesOf(300, true)
-        assertTrue(contains(b300, originBytes(50, 50)))
-        assertTrue(contains(b300, cursorBytes(0, 20)))
-        val b600 = bytesOf(600, true)
-        assertTrue(contains(b600, originBytes(100, 100)))
-        assertTrue(contains(b600, cursorBytes(0, 40)))
+        assertTrue(contains(bytesOf(600), cursorBytes(0, 40)))
+        assertTrue(contains(bytesOf(300), cursorBytes(0, 20)))
     }
 
     @Test

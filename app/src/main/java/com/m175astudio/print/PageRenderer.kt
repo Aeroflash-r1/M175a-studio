@@ -162,14 +162,6 @@ object PageRenderer {
         return toJpegPage(bmp, grayscale)
     }
 
-    /**
-     * FAST MONO raster: PDF page -> 1-bit RLE (Windows-speed path).
-     * Threshold text (default) or Floyd-Steinberg dither for photo pages.
-     */
-    fun renderPageToMono1Bit(page: PdfRenderer.Page, scale: Float,
-                             dither: Boolean = false): MonoRaster.MonoPage =
-        MonoRaster.renderPdfPageToMono(page, scale, dither)
-
     /** Renders a single image file (JPEG/PNG from gallery) to one page. */
     fun renderImage(src: Bitmap, dpi: Int, grayscale: Boolean,
                     paper: Paper = Paper.A4): RenderedPage {

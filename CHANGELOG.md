@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.1 — v1 clean-up (unreleased)
+
+- Wi-Fi bridge removed completely (app client/host modes, foreground bridge
+  service, PC `windows-bridge/`); USB OTG is the only transport
+- Windows-speed 1-bit B&W path removed; greyscale uses the 8-bit JPEG path only
+- Print jobs fully write header/footer (`@PJL EOJ`/UEL can no longer truncate)
+  and wait for the panel to report Ready, so the LCD no longer sticks on
+  "Printing document" after a job
+- Manual duplex flip prompt is sent as a proper PJL job (bare RDYMSG was
+  ignored by the firmware) with panel-fit text
+
 ## v0.1 — first release (re-cut)
 
 - App name **M175a Print**, package `com.m175astudio` (was `com.ganesan.m175otg`)
