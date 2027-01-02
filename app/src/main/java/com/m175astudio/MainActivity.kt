@@ -254,7 +254,10 @@ class MainActivity : ComponentActivity() {
         scanGray = prefs.getBoolean("scanGray", false)
         scanLineart = prefs.getBoolean("scanLineart", false)
         wscnMode = prefs.getBoolean("wscn", true)
-        adfMode = prefs.getBoolean("adf", false)
+        // Always start on the flatbed: restoring a saved feeder choice made
+        // surprise ADF scans (blank pages when the glass holds the document).
+        adfMode = false
+        prefs.edit().putBoolean("adf", false).apply()
         placeFit = prefs.getInt("placeFit", 0)
         placeOrient = prefs.getInt("placeOrient", 0)
         placeMargin = prefs.getInt("placeMargin", 0)

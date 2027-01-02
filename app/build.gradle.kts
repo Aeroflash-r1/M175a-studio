@@ -12,8 +12,8 @@ android {
         applicationId = "com.m175astudio"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 7
+        versionName = "2.0"
     }
 
     buildTypes {

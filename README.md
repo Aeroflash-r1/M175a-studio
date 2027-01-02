@@ -18,7 +18,7 @@ of the real device — every protocol byte verified, nothing guessed.
 | `app/` | **Android app** (Kotlin + Compose Material 3) — USB OTG print/scan/status, system PrintService |
 | `docs/` | Protocol and build guides (USB endpoints, PCL XL, LEDM/eSCL scan, build & test) |
 
-## Feature summary (app, v0.1)
+## Feature summary (app, v2.0)
 
 - **Print**: PDFs & images over USB OTG (PCL XL), 300/600 dpi, color or greyscale,
   page ranges, copies, scale/margins/position, orientation, **21 paper sizes**
@@ -29,7 +29,7 @@ of the real device — every protocol byte verified, nothing guessed.
 - **Manual duplex** & **booklet imposition**: waits for the engine to really finish
   side 1 (BIDI status poll), then shows the flip prompt on the **printer display**
   (`@PJL RDYMSG`) and the phone at the same moment
-- **Scan**: flatbed + ADF, JPEG/PDF output, 200/300/600 dpi (1200 removed —
+- **Scan**: flatbed + ADF, JPEG/PDF output, 300/600 dpi (1200 removed —
   15+ min/page, no visible gain), greyscale/color/B&W, chunked-transfer hardened
   against HP's misframed HTTP chunks
 - **Status**: live toner levels, drum, lifetime page counters, alerts
@@ -52,6 +52,5 @@ devcontainer provisions JDK 17 + the Android SDK automatically.
 > **Hardware note**: printing/scanning needs a real M175a on the cable.
 > Emulators can only exercise the UI and the pure-JVM protocol layers.
 
-See `docs/` for the protocol guides, including the verified USB endpoint
-map (`docs/09-OTG-PROTOCOL-VERIFIED.md`) and the scan-over-OTG protocol
-(`docs/10-SCAN-OTG-VERIFIED.md`).
+See `docs/` for architecture, printing, scanning, USB protocol and
+building guides.
